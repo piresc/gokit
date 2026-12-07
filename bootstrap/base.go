@@ -110,6 +110,12 @@ func (a *baseApp) initObservability(cfg config.Base, serviceName string) {
 		a.log.Warn("telemetry init failed, continuing with noop", logger.Err(err))
 	} else {
 		a.providers = providers
+		if otlp != "" {
+			// Also forward logs to the OTLP log pipeline (stdout output is unchanged)
+			// and flush buffered logs, spans, and metrics on shutdown.
+			a.log = logger.NewLoggerWithProvider(cfg.Logger, providers.LoggerProvider)
+			a.shutdownMgr.Register(providers.Shutdown)
+		}
 	}
 
 	tracer, err := tracing.NewTracer(&tracing.Config{
