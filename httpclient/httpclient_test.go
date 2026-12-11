@@ -4,11 +4,16 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/piresc/gokit/tracing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestNewClient_DefaultTimeout(t *testing.T) {
@@ -310,4 +315,84 @@ func TestAPIKeyDefaultHeader(t *testing.T) {
 	resp, err := c.Get(context.Background(), "/test")
 	require.NoError(t, err)
 	_ = resp.Body.Close()
+}
+
+// spanTracer is a tracing.Tracer whose external-call spans are real OTel
+// spans and whose InjectContext writes a W3C traceparent. It records the span
+// ID of each attempt.
+type spanTracer struct {
+	*tracing.NoOpTracer
+	tracer  trace.Tracer
+	spanIDs []string
+}
+
+func newSpanTracer(t *testing.T) *spanTracer {
+	t.Helper()
+	provider := sdktrace.NewTracerProvider()
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	return &spanTracer{NoOpTracer: &tracing.NoOpTracer{}, tracer: provider.Tracer("test")}
+}
+
+func (s *spanTracer) IsEnabled() bool { return true }
+
+func (s *spanTracer) StartExternalCall(ctx context.Context, host, method string) (context.Context, func()) {
+	ctx, span := s.tracer.Start(ctx, method+" "+host, trace.WithSpanKind(trace.SpanKindClient))
+	s.spanIDs = append(s.spanIDs, span.SpanContext().SpanID().String())
+	return ctx, func() { span.End() }
+}
+
+func (s *spanTracer) InjectContext(ctx context.Context, carrier interface{}) {
+	var c propagation.TextMapCarrier
+	switch v := carrier.(type) {
+	case propagation.TextMapCarrier:
+		c = v
+	case http.Header:
+		c = propagation.HeaderCarrier(v)
+	default:
+		return
+	}
+	propagation.TraceContext{}.Inject(ctx, c)
+}
+
+func TestDo_PropagatesTraceContextPerAttempt(t *testing.T) {
+	var traceparents []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traceparents = append(traceparents, r.Header.Get("traceparent"))
+		if len(traceparents) < 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tr := newSpanTracer(t)
+	c := NewClient(Config{BaseURL: srv.URL, Tracer: tr})
+	resp, err := c.Get(context.Background(), "/test")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Len(t, traceparents, 2)
+	require.Len(t, tr.spanIDs, 2)
+	for i, tp := range traceparents {
+		// traceparent: 00-<trace id>-<parent span id>-<flags>
+		parts := strings.Split(tp, "-")
+		require.Len(t, parts, 4, "attempt %d: traceparent %q", i, tp)
+		assert.Equal(t, tr.spanIDs[i], parts[2], "attempt %d must carry its own client span", i)
+	}
+	assert.NotEqual(t, traceparents[0], traceparents[1])
+}
+
+func TestDo_NoTraceHeadersWithoutTracer(t *testing.T) {
+	var traceparent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traceparent = r.Header.Get("traceparent")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	resp, err := NewClient(Config{BaseURL: srv.URL}).Get(context.Background(), "/test")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Empty(t, traceparent)
 }
