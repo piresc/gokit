@@ -76,3 +76,67 @@ func TestParseTrustedProxies(t *testing.T) {
 	assert.NotNil(t, got)
 	assert.Empty(t, got)
 }
+
+func TestCloudflareClientIP(t *testing.T) {
+	// 173.245.48.0/20 is one of Cloudflare's published edge ranges.
+	cloudflare := []netip.Prefix{netip.MustParsePrefix("173.245.48.0/20")}
+	const proxy = "172.18.0.3:5000" // Traefik on a private network
+	const edge = "173.245.48.10"
+	cases := []struct {
+		name       string
+		remote     string
+		xff        string
+		cf         []string
+		trusted    []netip.Prefix
+		cloudflare []netip.Prefix
+		want       string
+	}{
+		{"edge through proxy", proxy, edge, []string{"198.51.100.7"}, nil, cloudflare, "198.51.100.7"},
+		{"ipv6 visitor", proxy, edge, []string{"2001:db8::7"}, nil, cloudflare, "2001:db8::7"},
+		{"ipv4-mapped visitor", proxy, edge, []string{"::ffff:198.51.100.7"}, nil, cloudflare, "198.51.100.7"},
+		{"visitor with spaces", proxy, edge, []string{" 198.51.100.7 "}, nil, cloudflare, "198.51.100.7"},
+		{"no cloudflare prefixes", proxy, edge, []string{"198.51.100.7"}, nil, nil, edge},
+		{"hop is not cloudflare", proxy, "203.0.113.9", []string{"198.51.100.7"}, nil, cloudflare, "203.0.113.9"},
+		{"edge connects directly", edge + ":443", "", []string{"198.51.100.7"}, nil, cloudflare, edge},
+		{"untrusted peer forges both", "203.0.113.9:1234", edge, []string{"198.51.100.7"}, nil, cloudflare, "203.0.113.9"},
+		{"trust none", proxy, edge, []string{"198.51.100.7"}, []netip.Prefix{}, cloudflare, "172.18.0.3"},
+		{"missing header", proxy, edge, nil, nil, cloudflare, edge},
+		{"repeated header", proxy, edge, []string{"198.51.100.7", "198.51.100.8"}, nil, cloudflare, edge},
+		{"garbage header", proxy, edge, []string{"not-an-ip"}, nil, cloudflare, edge},
+		{"zoned header", proxy, edge, []string{"fe80::1%eth0"}, nil, cloudflare, edge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			trusted := tc.trusted
+			if trusted == nil {
+				trusted = ratelimit.DefaultTrustedProxies()
+			}
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = tc.remote
+			if tc.xff != "" {
+				r.Header.Set("X-Forwarded-For", tc.xff)
+			}
+			for _, v := range tc.cf {
+				r.Header.Add("CF-Connecting-IP", v)
+			}
+			assert.Equal(t, tc.want, middleware.CloudflareClientIP(r, trusted, tc.cloudflare))
+		})
+	}
+}
+
+func TestParseCloudflareProxies(t *testing.T) {
+	got, err := ratelimit.ParseCloudflareProxies([]string{"173.245.48.0/20", "2400:cb00::/32"})
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{
+		netip.MustParsePrefix("173.245.48.0/20"),
+		netip.MustParsePrefix("2400:cb00::/32"),
+	}, got)
+
+	got, err = ratelimit.ParseCloudflareProxies(nil)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+
+	_, err = ratelimit.ParseCloudflareProxies([]string{"nope"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nope")
+}

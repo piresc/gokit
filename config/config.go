@@ -58,6 +58,10 @@ type ServerConfig struct {
 	// TrustedProxies lists CIDRs whose forwarding headers are trusted for
 	// client-IP resolution. Empty means the defaults; ["none"] trusts none.
 	TrustedProxies []string `yaml:"trusted_proxies" mapstructure:"trusted_proxies"`
+	// CloudflareProxies lists Cloudflare's edge CIDRs. When set, a request
+	// that reaches a trusted proxy from a Cloudflare edge is attributed to
+	// its CF-Connecting-IP. Empty turns this off.
+	CloudflareProxies []string `yaml:"cloudflare_proxies" mapstructure:"cloudflare_proxies"`
 }
 
 type DatabaseConfig struct {
@@ -230,6 +234,11 @@ func validate(cfg *Base) error {
 	}
 	if err := validateTrustedProxies(cfg.Server.TrustedProxies); err != nil {
 		return err
+	}
+	for _, e := range cfg.Server.CloudflareProxies {
+		if _, err := netip.ParsePrefix(e); err != nil {
+			return fmt.Errorf("server.cloudflare_proxies: invalid CIDR %q", e)
+		}
 	}
 	if cfg.Tracing.SampleRate < 0.0 || cfg.Tracing.SampleRate > 1.0 {
 		return fmt.Errorf("tracing.sample_rate must be between 0.0 and 1.0, got %f", cfg.Tracing.SampleRate)

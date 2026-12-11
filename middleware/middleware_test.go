@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -193,6 +194,31 @@ func TestRateLimiter_SeparateBucketsBehindProxy(t *testing.T) {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.RemoteAddr = "172.18.0.3:5000"
 		req.Header.Set("X-Forwarded-For", xff)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	assert.Equal(t, http.StatusOK, do("198.51.100.7"))
+	assert.Equal(t, http.StatusOK, do("198.51.100.8"))
+	assert.Equal(t, http.StatusTooManyRequests, do("198.51.100.7"))
+}
+
+func TestRateLimiter_SeparateBucketsBehindCloudflare(t *testing.T) {
+	m := newMiddleware()
+	cfg := middleware.RateLimitConfig{
+		RequestsPerSecond: 1,
+		BurstSize:         1,
+		CloudflareProxies: []netip.Prefix{netip.MustParsePrefix("173.245.48.0/20")},
+	}
+	h := chain(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+		m.RateLimiter(cfg),
+	)
+	do := func(visitor string) int {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "172.18.0.3:5000"
+		req.Header.Set("X-Forwarded-For", "173.245.48.10") // the same Cloudflare edge
+		req.Header.Set("CF-Connecting-IP", visitor)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		return w.Code
