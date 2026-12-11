@@ -34,6 +34,19 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Flush sends buffered data to the client, so streaming handlers such as SSE
+// keep working behind this middleware. It is a no-op when the wrapped writer
+// cannot flush.
+func (rw *responseWriter) Flush() {
+	_ = http.NewResponseController(rw.ResponseWriter).Flush()
+}
+
+// Unwrap returns the wrapped writer, so http.ResponseController can reach its
+// optional methods (Hijack, SetReadDeadline, SetWriteDeadline, and so on).
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 var uuidPattern = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 var numericPattern = regexp.MustCompile(`^\d+$`)
 

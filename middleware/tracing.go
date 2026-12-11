@@ -19,6 +19,19 @@ func (sw *statusWriter) WriteHeader(code int) {
 	sw.ResponseWriter.WriteHeader(code)
 }
 
+// Flush sends buffered data to the client, so streaming handlers such as SSE
+// keep working behind this middleware. It is a no-op when the wrapped writer
+// cannot flush.
+func (sw *statusWriter) Flush() {
+	_ = http.NewResponseController(sw.ResponseWriter).Flush()
+}
+
+// Unwrap returns the wrapped writer, so http.ResponseController can reach its
+// optional methods (Hijack, SetReadDeadline, SetWriteDeadline, and so on).
+func (sw *statusWriter) Unwrap() http.ResponseWriter {
+	return sw.ResponseWriter
+}
+
 func newStatusWriter(w http.ResponseWriter) *statusWriter {
 	return &statusWriter{ResponseWriter: w, status: http.StatusOK}
 }
