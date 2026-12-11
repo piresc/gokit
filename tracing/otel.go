@@ -121,17 +121,38 @@ func (t *otelTracer) StartSegment(ctx context.Context, name string) (context.Con
 	return ctx, func() { span.End() }
 }
 
+// InjectContext writes the trace context of ctx into carrier. carrier may be
+// an http.Header, a map[string]string or any propagation.TextMapCarrier;
+// other types are ignored.
 func (t *otelTracer) InjectContext(ctx context.Context, carrier interface{}) {
-	if c, ok := carrier.(propagation.TextMapCarrier); ok {
+	if c, ok := textMapCarrier(carrier); ok {
 		otel.GetTextMapPropagator().Inject(ctx, c)
 	}
 }
 
+// ExtractContext returns ctx with the trace context read from carrier. It
+// accepts the same carrier types as InjectContext.
 func (t *otelTracer) ExtractContext(ctx context.Context, carrier interface{}) context.Context {
-	if c, ok := carrier.(propagation.TextMapCarrier); ok {
+	if c, ok := textMapCarrier(carrier); ok {
 		return otel.GetTextMapPropagator().Extract(ctx, c)
 	}
 	return ctx
+}
+
+// textMapCarrier adapts the carrier types callers commonly pass. http.Header
+// and map[string]string do not implement propagation.TextMapCarrier
+// themselves, so without this they were silently skipped.
+func textMapCarrier(carrier interface{}) (propagation.TextMapCarrier, bool) {
+	switch c := carrier.(type) {
+	case propagation.TextMapCarrier:
+		return c, true
+	case http.Header:
+		return propagation.HeaderCarrier(c), c != nil
+	case map[string]string:
+		return propagation.MapCarrier(c), c != nil
+	default:
+		return nil, false
+	}
 }
 
 func (t *otelTracer) IsEnabled() bool { return true }

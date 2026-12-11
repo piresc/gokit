@@ -11,7 +11,12 @@ type Tracer interface {
 	StartMessage(ctx context.Context, topic, operation string) (context.Context, func())
 	StartDatabase(ctx context.Context, operation, table string) (context.Context, func())
 	StartSegment(ctx context.Context, name string) (context.Context, func())
+	// InjectContext writes the trace context of ctx into carrier, which may
+	// be an http.Header, a map[string]string or a
+	// propagation.TextMapCarrier.
 	InjectContext(ctx context.Context, carrier interface{})
+	// ExtractContext reads a trace context from carrier (same types as
+	// InjectContext) into ctx.
 	ExtractContext(ctx context.Context, carrier interface{}) context.Context
 	IsEnabled() bool
 	ShouldTrace(path string) bool

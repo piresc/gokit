@@ -65,10 +65,6 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, body any) (*ht
 		req.Header.Set(cmp.Or(c.cfg.APIKeyHeader, "X-API-Key"), c.cfg.APIKey)
 	}
 
-	if c.cfg.Tracer != nil && c.cfg.Tracer.IsEnabled() {
-		c.cfg.Tracer.InjectContext(ctx, req.Header)
-	}
-
 	var resp *http.Response
 	for attempt := 0; attempt < 3; attempt++ {
 		// Reset the body reader for each attempt.
@@ -84,7 +80,14 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, body any) (*ht
 			attemptCtx, endSegment = c.cfg.Tracer.StartExternalCall(ctx, host, method)
 		}
 
-		resp, err = c.httpClient.Do(req.WithContext(attemptCtx))
+		attemptReq := req.Clone(attemptCtx)
+		if c.cfg.Tracer != nil && c.cfg.Tracer.IsEnabled() {
+			// Propagate this attempt's client span (W3C traceparent and
+			// baggage), so the server's span is its child.
+			c.cfg.Tracer.InjectContext(attemptCtx, attemptReq.Header)
+		}
+
+		resp, err = c.httpClient.Do(attemptReq)
 
 		if endSegment != nil {
 			endSegment()

@@ -33,12 +33,8 @@ func parseAddr(s string) (netip.Addr, bool) {
 // belonging to a trusted proxy is returned. The result is the canonical string
 // form of the address. If RemoteAddr cannot be parsed it is returned unchanged.
 func ClientIP(r *http.Request, trusted []netip.Prefix) string {
-	var remote netip.Addr
-	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
-		remote = normalize(ap.Addr())
-	} else if a, err := netip.ParseAddr(r.RemoteAddr); err == nil {
-		remote = normalize(a)
-	} else {
+	remote, ok := peerAddr(r)
+	if !ok {
 		return r.RemoteAddr
 	}
 	if !isTrusted(remote, trusted) {
@@ -65,4 +61,50 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) string {
 		return a.String()
 	}
 	return remote.String()
+}
+
+// cfConnectingIP is the header in which Cloudflare passes the visitor's
+// address. Cloudflare overwrites any value the visitor sends.
+const cfConnectingIP = "CF-Connecting-IP"
+
+// CloudflareClientIP is ClientIP for a service behind Cloudflare. It resolves
+// the address with ClientIP over trusted first. When the direct peer is a
+// trusted proxy and that address is a Cloudflare edge (inside one of the
+// cloudflare prefixes), the request's single CF-Connecting-IP value is the
+// visitor and is returned instead. A missing, repeated or unparseable header
+// keeps the ClientIP result. With no cloudflare prefixes this is ClientIP.
+//
+// List Cloudflare's published ranges (https://www.cloudflare.com/ips/) in
+// cloudflare, not in trusted: trusting them as proxies would make every
+// X-Forwarded-For entry Cloudflare passes on look like a hop.
+func CloudflareClientIP(r *http.Request, trusted, cloudflare []netip.Prefix) string {
+	resolved := ClientIP(r, trusted)
+	if len(cloudflare) == 0 {
+		return resolved
+	}
+	peer, ok := peerAddr(r)
+	if !ok || !isTrusted(peer, trusted) {
+		return resolved
+	}
+	edge, ok := parseAddr(resolved)
+	if !ok || !isTrusted(edge, cloudflare) {
+		return resolved
+	}
+	values := r.Header.Values(cfConnectingIP)
+	if len(values) != 1 {
+		return resolved
+	}
+	visitor, err := netip.ParseAddr(strings.TrimSpace(values[0]))
+	if err != nil || visitor.Zone() != "" {
+		return resolved
+	}
+	return visitor.Unmap().String()
+}
+
+// peerAddr returns the normalised address of the direct peer.
+func peerAddr(r *http.Request) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		return normalize(ap.Addr()), true
+	}
+	return parseAddr(r.RemoteAddr)
 }

@@ -23,9 +23,9 @@ Shared infrastructure primitives for Go services. Install with `go get github.co
 | `logger` | `slog.Logger` factory (JSON or text, configurable level) | `NewLogger(cfg)`, `Err(err)` |
 | `mail` | SMTP mail sender with provider abstraction | `NewSender(cfg) Sender`, `sender.Send(ctx, to, subject, body)` |
 | `metrics` | OTel metrics — HTTP middleware + gRPC interceptor + Prometheus server | `NewMetrics(service, otlpEndpoint)`, `m.HTTPMiddleware()`, `m.GRPCUnaryInterceptor()` |
-| `middleware` | `net/http` middleware: JWT / RS256 auth, CORS, rate-limit, recovery, security headers, tracing | `NewMiddleware(log, tracer)`, `mw.JWTAuth(secret)`, `mw.RS256Auth(verifier, RS256Options{Revocation, FailOpen})`, `GetClaims(r)`, `mw.RequireRole(roles...)`, `mw.CorsHandler(origins)` |
+| `middleware` | `net/http` middleware: JWT / RS256 auth, CORS, rate-limit, recovery, security headers, tracing | `NewMiddleware(log, tracer)`, `mw.JWTAuth(secret)`, `mw.RS256Auth(verifier, RS256Options{Revocation, FailOpen})`, `GetClaims(r)`, `mw.RequireRole(roles...)`, `mw.CorsHandler(origins)`, `ClientIP(r, trusted)`, `CloudflareClientIP(r, trusted, cloudflare)` |
 | `nats` | NATS JetStream client + typed publisher | `NewClient(url)`, `NewPublisher(client)`, `publisher.Publish(ctx, subject, data, msgID)`, `client.ConsumeContext(name, handler)` |
-| `ratelimit` | Token-bucket rate-limit store (used by middleware) | `NewStore(cfg)`, `store.Allow(key)` |
+| `ratelimit` | Token-bucket rate-limit store (used by middleware) | `NewStore(cfg)`, `store.Allow(key)`, `ParseTrustedProxies(cidrs)`, `ParseCloudflareProxies(cidrs)` |
 | `redis` | go-redis v9 client with automatic OTel spans (only under an existing parent span). `TracedRedisClient` is deprecated since v0.5.0 | `NewClient(cfg)`, `client.GetClient()`, `client.Close()` |
 | `redislock` | Distributed lock via Redis | `NewLocker(client, cfg)`, `locker.Acquire(ctx, key) (*Lock, error)`, `lock.Release(ctx)` |
 | `response` | Standard JSON response envelope (`{"success":true,"data":...}` / `{"success":false,"error":{"code","message"}}`) and `Code*` constants | `Success(w, status, data)`, `Error(w, status, code, msg)`, `ErrorWithRequestID(w, status, code, msg, reqID)`, `CodeNotFound`, `CodeInvalidInput`, ... |
@@ -36,6 +36,8 @@ Shared infrastructure primitives for Go services. Install with `go get github.co
 | `tracing` | OTel tracer factory + no-op fallback | `NewTracer(cfg) (Tracer, error)`, `NewNoOpTracer()` |
 
 > **Rate-limit client IP and trusted proxies.** The `middleware` rate limiter only honours `X-Forwarded-For` / `X-Real-IP` when the direct peer is a trusted proxy. The default trusts loopback and private ranges, which suits nginx or Traefik in Docker. When a port is published directly to clients via Docker Desktop, rootless Docker or userland-proxy, every client appears to come from a private gateway address and shares one bucket. In that case set `server.trusted_proxies: ["none"]`, or list the real proxy CIDRs.
+>
+> **Behind Cloudflare.** List Cloudflare's edge ranges (https://www.cloudflare.com/ips/) in `server.cloudflare_proxies`, not in `server.trusted_proxies`. When a request reaches a trusted proxy from a Cloudflare edge, the rate limiter keys it by the single `CF-Connecting-IP` value. Services that resolve the client themselves can call `middleware.CloudflareClientIP(r, trusted, cloudflare)`.
 
 ## Upgrading from v0.5
 
@@ -118,6 +120,17 @@ When moving AssetPulse onto `RS256Auth`, note that gokit's `FailOpen: true` beha
 
 - gokit logs a Warn on every revocation lookup failure when failing open.
 - gokit gives up on the lookup after `RevocationTimeout` (1s by default).
+
+## Unreleased changes
+
+**Fixes**
+
+- The tracing and metrics HTTP middleware now pass `Flush` and `Unwrap` through to the server's `ResponseWriter`. Before this, `w.(http.Flusher)` failed behind them and SSE or other streamed responses waited in the server's buffer until the handler returned. `http.ResponseController` now reaches the inner writer too.
+- `httpclient` now sends W3C trace headers (`traceparent`, `baggage`). Each attempt, retries included, carries its own client span. The OTel tracer's `InjectContext` and `ExtractContext` accept `http.Header` and `map[string]string` as well as a `propagation.TextMapCarrier`; before, an `http.Header` was silently skipped.
+
+**Additions**
+
+- `server.cloudflare_proxies`, `ratelimit.Config.CloudflareProxies`, `ratelimit.ParseCloudflareProxies` and `middleware.CloudflareClientIP` attribute requests that come through Cloudflare to the visitor's address.
 
 ## v0.5.1 changes
 

@@ -193,6 +193,46 @@ auth:
 	}
 }
 
+func TestValidate_CloudflareProxies(t *testing.T) {
+	cases := []struct {
+		name    string
+		list    string
+		wantErr bool
+	}{
+		{"cidrs", `["173.245.48.0/20", "2400:cb00::/32"]`, false},
+		{"empty", `[]`, false},
+		{"bad", `["bad"]`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			localDir := filepath.Join(dir, "config", "local")
+			if err := os.MkdirAll(localDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			yaml := "app:\n  name: test-service\n  environment: local\nserver:\n  port: 8080\n  cloudflare_proxies: " + tc.list + "\n"
+			if err := os.WriteFile(filepath.Join(localDir, "test.yaml"), []byte(yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("APP_ENV", "local")
+
+			cfg, err := config.LoadFrom[TestServiceConfig]("test", dir)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "server.cloudflare_proxies") {
+					t.Fatalf("want server.cloudflare_proxies error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.name == "cidrs" && len(cfg.Server.CloudflareProxies) != 2 {
+				t.Fatalf("want 2 Cloudflare CIDRs, got %v", cfg.Server.CloudflareProxies)
+			}
+		})
+	}
+}
+
 func TestValidate_TrustedProxies(t *testing.T) {
 	cases := []struct {
 		name    string

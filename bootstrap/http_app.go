@@ -93,6 +93,14 @@ func NewHTTPService[T any](serviceName string) (*HTTPApp[T], error) {
 		}
 		rlCfg.TrustedProxies = trusted
 	}
+	if len(cfg.Server.CloudflareProxies) > 0 {
+		// Entries were already validated by config loading.
+		cloudflare, err := ratelimit.ParseCloudflareProxies(cfg.Server.CloudflareProxies)
+		if err != nil {
+			return nil, fmt.Errorf("server.cloudflare_proxies: %w", err)
+		}
+		rlCfg.CloudflareProxies = cloudflare
+	}
 
 	var handler http.Handler = mux
 	handler = mw.TracingHandler()(handler)

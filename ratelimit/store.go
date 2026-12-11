@@ -18,6 +18,11 @@ type Config struct {
 	// honoured when resolving the client IP. nil means DefaultTrustedProxies();
 	// a non-nil empty slice means trust no proxy.
 	TrustedProxies []netip.Prefix
+	// CloudflareProxies lists Cloudflare's edge networks. When set, a request
+	// whose resolved client address is a Cloudflare edge, reached through a
+	// trusted proxy, is keyed by its CF-Connecting-IP instead. Empty turns
+	// this off.
+	CloudflareProxies []netip.Prefix
 }
 
 // DefaultConfig returns sane defaults: 100 req/s, burst 200, cleanup every 5m,
@@ -58,6 +63,23 @@ func ParseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
 			return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", c, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// ParseCloudflareProxies parses Cloudflare edge CIDRs. nil or empty input
+// yields nil (Cloudflare support off).
+func ParseCloudflareProxies(cidrs []string) ([]netip.Prefix, error) {
+	if len(cidrs) == 0 {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Cloudflare proxy CIDR %q: %w", c, err)
 		}
 		out = append(out, p)
 	}
