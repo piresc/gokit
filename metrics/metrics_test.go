@@ -7,7 +7,32 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
+
+func TestHTTPRequestDurationBuckets(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer provider.Shutdown(context.Background())
+	m, err := newMetrics(provider, "test")
+	require.NoError(t, err)
+	for _, seconds := range []float64{0.041, 1, 1.01} {
+		m.HTTPRequestDuration.Record(t.Context(), seconds)
+	}
+
+	var data metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &data))
+	h := data.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[float64])
+	point := h.DataPoints[0]
+	counts := make(map[float64]uint64)
+	for i, bound := range point.Bounds {
+		counts[bound] = point.BucketCounts[i]
+	}
+	assert.Equal(t, uint64(1), counts[0.05])
+	assert.Equal(t, uint64(1), counts[1])
+	assert.Equal(t, uint64(1), counts[2.5])
+}
 
 func TestNewMetrics_NoEndpoint(t *testing.T) {
 	m, err := NewMetrics("test-service", "")
